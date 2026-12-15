@@ -1,0 +1,12 @@
+# Side/stock 전용 의존성 (회사 프로젝트 requirements 와 분리)
+# 설치:  pip install -r requirements.txt
+
+requests
+finance-datareader
+
+# pykrx — KRX 계정 로그인(KRX_ID/KRX_PW, config.setup_krx)으로 다시 동작(수급·공매도·업종).
+#   10-29: 맥미니 이사 때 빠져 16일 수급이 비었다. 꼭 설치할 것.
+pykrx
+# 시세는 prices.py 에서 finance-datareader 로 받고 있으며,
+# data.go.kr '금융위원회_주식시세정보'(공식 API)로 옮기는 것이 다음 목표.
+pywebpush
