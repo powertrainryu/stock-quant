@@ -1,4 +1,4 @@
-"""추천 10 — '언제 뽑고, 들고 있는 동안 어떻게 관리하나' 를 실제 계좌처럼 굴려 본다.
+"""추천 8 — '언제 뽑고, 들고 있는 동안 어떻게 관리하나' 를 실제 계좌처럼 굴려 본다.
 
 지금 앱은 달마다 새 10종목을 뽑는다. 그런데 산 종목을 언제 팔지·몇 달 들고 있을지는 정해진 게 없다.
 규칙(PER<15·매출+10%·시총 500억·거래대금 5억, 큰 3 + 골고루 7)은 그대로 두고 '굴리는 법' 만 바꿔 잰다.
@@ -28,15 +28,15 @@
     ③ 최대 낙폭이 기준보다 5%p 넘게 나쁘지 않다(5벌 중앙)
   여럿 통과하면 회전율이 가장 낮은 것(손이 덜 가는 것). 없으면 'M-swap 유지'.
 
-결과(2026-11-13) — 'Y8-keep+SL20' 하나만 합격(15개 중). 손절은 문턱을 바꿔도 늘 도움 → 진짜, 8월이냐 4월이냐는 작은 차이
-  지수(전 종목 같은 비중)      연복리 -2.5% · MDD -46.6%
-  M-swap(지금 앱, 매달 통째)  +2.3% · MDD -48.1% · 회전 851%/년 · 벌별 +2 -7 +7 +1 +5  ← 운이 크다
-  Y4-keep / Y8-keep          +3.2% / +1.4% · 회전 74~78%/년
-  Y4-keep+SL20 / Y8-keep+SL20 +4.9% / +7.0% · MDD -42.1 / -38.6 · 5벌 모두 플러스
-  손절 문턱 흔들기(--sl, 고르는 데 안 씀) 10·15·20·25·30% 모두 +4.8~7.4%(1년 1번), 손절 없을 때보다 높다.
-  분기·매달 뽑기는 손절을 붙여도 1년 1번보다 못하거나 비슷하고 손이 2배 간다.
-  → 1년에 한 번 뽑고, 아직 규칙을 통과하면 계속 들고, 산 값보다 20% 빠지면 판다(판 칸은 그달 목록에서 채움).
-한계  매달 15일 종가로만 점검한다(달 중간 급락은 못 잡는다). 10종목이라 MDD 가 여전히 -40% 안팎이다.
+결과 — 2026-12-16 재검증(형 코드리뷰 반영: 8칸·칸별 금액·당일 재매수 금지·분할/유증/폐지 구분). 숫자는 backtest/ 기록 참고
+  지수(전 종목 같은 비중)          연복리 -2.4% · MDD -46.6%
+  Y8-keep(손절 없음)               +7.4% · MDD -52.5% · 이긴 해 5/9
+  Y8-keep+SL20(지금 실전 규칙)      +12.8% · MDD -49.2% · 이긴 해 6/9 · 앞(2017~20) -10.4 / 뒤(2020~) +24.3
+  Y4-keep+SL20                     +9.1% · MDD -39.9% · 이긴 해 7/9
+  ⚠ 11-13 숫자(+7.0%·MDD -38.6)는 10칸·매달 공짜 같은비중 재조정 계산이었다 — 더는 쓰지 않는다.
+  ⚠ 수익 대부분이 2020년 뒤에서 나온다. 손절의 낙폭 개선은 칸별 계산에선 작아졌다(-52.5 → -49.2).
+한계  매달 15일 종가로만 점검·체결(갭·하한가 미반영) · 배당 제외 · 정지 뒤 재개 사이 움직임은 못 잡음 ·
+      주식수 2배+주가 -40% 같은 경우는 분할/유증 구분이 안 된다(test_step_ret.py 마지막 줄, 기업행사 자료 필요).
 
   python research/timing_manage.py          (--sl : 손절 문턱 흔들기)
 결과: DATA_DIR/timing_manage.json
@@ -125,12 +125,12 @@ def step_ret(c, d0, d1):
     if dead:
         STATS["dead"] += 1
         return close1 / v0["close"] * DELIST_KEEP, "dead"
-    if not 0.5 <= ratio <= 2:
+    if not 0.9 <= ratio <= 1.1:              # 12-16: 2:1 분할(정확히 2.0)·1:2 병합(0.5)도 잡히게
         # 분할·병합(주식수 배율이 깔끔한 수이고 값이 거꾸로 움직임)만 시총 비율로. 그 밖(유상증자·합병 등
         # 새 돈이 들어온 경우)은 시총 비율이 수익을 부풀리니 주가 비율만 쓴다(12-16).
         k = ratio if ratio >= 1 else 1 / ratio
         px_k = (v0["close"] / close1) if ratio >= 1 else (close1 / v0["close"])
-        if abs(k - round(k * 2) / 2) < 0.03 and 0.5 * k <= px_k <= 2 * k:
+        if k >= 1.9 and abs(k - round(k * 2) / 2) < 0.03 and 0.6 * k <= px_k <= 1.6 * k:   # 2배 미만은 분할로 안 본다
             STATS["split"] += 1
             return (close1 * sh1) / (v0["close"] * v0["shares"]), "split"
         STATS["issue"] = STATS.get("issue", 0) + 1
@@ -138,50 +138,60 @@ def step_ret(c, d0, d1):
     return close1 / v0["close"], "ok"
 
 
+def _comes_back(c, dates, i):
+    """거래가 끊긴 종목이 뒤 24달 안의 판단일 시세에 다시 나타나나 — 나타나면 폐지가 아니라 정지·누락.
+    (미래 자료지만 '실제로 폐지됐나' 사실 확인용이라 고르는 데는 안 쓴다, 12-16)"""
+    return any(c in R.day(dd) for dd in dates[i + 2:i + 26])
+
+
 def simulate(snaps, dates, timing, mgmt, extra, off):
+    """12-16 형 리뷰: 칸마다 금액을 따로 굴린다(주식 수량 기준과 같다). 예전엔 매달 1/N 수익을 더해
+    공짜로 같은 비중을 다시 맞추는 셈이었다. 새로 살 땐 paper.py 처럼 min(현금, 평가액/N) 만큼."""
     reb = {"M": set(range(12)), "Q": {0, 3, 6, 9}, "Y4": {3}, "Y8": {7}}[timing]
-    hold = {}            # 종목 → 산 값
-    nav, curve, trades = 1.0, [1.0], 0
+    hold = {}            # 종목 → {"p0": 산 값, "v": 지금 평가액, "halt": 정지 중}
+    cash, curve, trades = 1.0, [1.0], 0
+    cost = COST / 100
     for i, d in enumerate(dates[:-1]):
         sn = snaps[d]
         px = R.day(d)
+        nav = cash + sum(h["v"] for h in hold.values())
         is_reb = (int(d[4:6]) - 1) in reb or not hold and i == 0
         sells = set()
         if is_reb:
             sells = set(hold) if mgmt == "swap" else {c for c in hold if not sn.ok.get(c)}
         if extra and extra.startswith("SL"):
             cut = 1 - int(extra[2:]) / 100
-            sells |= {c for c, p0 in hold.items() if c in px and px[c]["close"] <= p0 * cut}
+            sells |= {c for c, h in hold.items() if c in px and px[c]["close"] <= h["p0"] * cut}
         if extra == "PE25":
             sells |= {c for c in hold if (sn.per.get(c) or 0) > 25}
         if is_reb and mgmt == "swap":
-            new = sn.pick(off)
-            keep = set(hold) & set(new)            # 그대로 남는 건 안 사고판다
-            sells -= keep
-        sold_now = set(sells)
+            sells -= set(hold) & set(sn.pick(off))        # 그대로 남는 건 안 사고판다
+        sells = {c for c in sells if c in px}              # 정지 중이면 팔 수 없다
         for c in sells:
-            hold.pop(c, None)
+            cash += hold.pop(c)["v"] * (1 - cost)
             trades += 1
-            nav *= 1 - COST / 100 / N_PICK
         if is_reb or extra:
             for c in sn.pick(off) + sn.passers:
                 if len(hold) >= N_PICK:
                     break
-                if c not in hold and c in px and (is_reb or extra) and not (NOREBUY and c in sold_now):
-                    hold[c] = px[c]["close"]
+                if c not in hold and c in px and not (NOREBUY and c in sells):
+                    budget = min(cash, nav / N_PICK)
+                    if budget <= nav * 0.001:
+                        break
+                    cash -= budget
+                    hold[c] = {"p0": px[c]["close"], "v": budget / (1 + cost)}
                     trades += 1
-                    nav *= 1 - COST / 100 / N_PICK
-        # 한 달 굴리기
-        r_sum, gone = 0.0, []
+        # 한 달 굴리기 — 칸마다 따로
         for c in list(hold):
             r, how = step_ret(c, d, dates[i + 1])
-            r_sum += r - 1
+            if how == "dead" and _comes_back(c, dates, i):
+                STATS["back"] = STATS.get("back", 0) + 1
+                how = "halt"                                # 마지막 값으로 두고 계속 보유
+                r = r / DELIST_KEEP if DELIST_KEEP else r
+            hold[c]["v"] *= r
             if how == "dead":
-                gone.append(c)
-        nav *= 1 + r_sum / N_PICK
-        for c in gone:
-            hold.pop(c)
-        curve.append(nav)
+                cash += hold.pop(c)["v"]                    # 회수금은 현금으로(이자 0)
+        curve.append(cash + sum(h["v"] for h in hold.values()))
     return curve, trades
 
 
