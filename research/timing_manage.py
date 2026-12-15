@@ -54,7 +54,10 @@ import rule_robust as R       # noqa: E402
 
 OUT = config.DATA_DIR / "timing_manage.json"
 COST = 0.25
-N_PICK, N_BIG = 10, 3
+NOREBUY = True       # 12-16: 그달 판 종목은 그날 다시 안 산다(paper.py 와 같게)
+DELIST_KEEP = 1.0    # 폐지 종목 회수율(마지막 종가 × 이것). 민감도: --haircut 이면 0.5
+STATS = {"dead": 0, "split": 0, "halt": 0}
+N_PICK, N_BIG = 8, 2          # 12-16: 실전(recommend.py)과 맞춤 — 전엔 10·3 으로 돌렸다(형 코드리뷰)
 OFFSETS = (0.1, 0.3, 0.5, 0.7, 0.9)
 SPLIT = "20200401"
 COMBOS = None
@@ -107,12 +110,32 @@ class Snap:
 
 
 def step_ret(c, d0, d1):
-    """d0→d1 종가 수익(배수)과 폐지 여부. 분할 등으로 주식수가 크게 바뀌면 (None)."""
+    """d0→d1 수익(배수)과 상태. 상태: ok · dead(거래 끊김 → 마지막 종가 × DELIST_KEEP) ·
+    split(주식수 0.5~2배 밖 → 시총 비율로 계산) · halt(그새 거래 0일 → 수익 0, 계속 보유).
+    12-16 전에는 split·halt 를 수익 0 + 목록에서 제거로 처리했다(형 코드리뷰)."""
     v0 = R.day(d0).get(c)
-    e = R.exit_px(c, d0, d1) if v0 else None
-    if not e or not 0.5 <= e[1] / max(v0["shares"], 1) <= 2:
-        return None, True
-    return e[0] / v0["close"], e[2]
+    if not v0:
+        return 1.0, "halt"
+    e = R.exit_px(c, d0, d1)
+    if not e:
+        STATS["halt"] += 1
+        return 1.0, "halt"
+    close1, sh1, dead = e
+    ratio = sh1 / max(v0["shares"], 1)
+    if dead:
+        STATS["dead"] += 1
+        return close1 / v0["close"] * DELIST_KEEP, "dead"
+    if not 0.5 <= ratio <= 2:
+        # 분할·병합(주식수 배율이 깔끔한 수이고 값이 거꾸로 움직임)만 시총 비율로. 그 밖(유상증자·합병 등
+        # 새 돈이 들어온 경우)은 시총 비율이 수익을 부풀리니 주가 비율만 쓴다(12-16).
+        k = ratio if ratio >= 1 else 1 / ratio
+        px_k = (v0["close"] / close1) if ratio >= 1 else (close1 / v0["close"])
+        if abs(k - round(k * 2) / 2) < 0.03 and 0.5 * k <= px_k <= 2 * k:
+            STATS["split"] += 1
+            return (close1 * sh1) / (v0["close"] * v0["shares"]), "split"
+        STATS["issue"] = STATS.get("issue", 0) + 1
+        return close1 / v0["close"], "issue"
+    return close1 / v0["close"], "ok"
 
 
 def simulate(snaps, dates, timing, mgmt, extra, off):
@@ -135,6 +158,7 @@ def simulate(snaps, dates, timing, mgmt, extra, off):
             new = sn.pick(off)
             keep = set(hold) & set(new)            # 그대로 남는 건 안 사고판다
             sells -= keep
+        sold_now = set(sells)
         for c in sells:
             hold.pop(c, None)
             trades += 1
@@ -143,16 +167,16 @@ def simulate(snaps, dates, timing, mgmt, extra, off):
             for c in sn.pick(off) + sn.passers:
                 if len(hold) >= N_PICK:
                     break
-                if c not in hold and c in px and (is_reb or extra):
+                if c not in hold and c in px and (is_reb or extra) and not (NOREBUY and c in sold_now):
                     hold[c] = px[c]["close"]
                     trades += 1
                     nav *= 1 - COST / 100 / N_PICK
         # 한 달 굴리기
         r_sum, gone = 0.0, []
         for c in list(hold):
-            r, dead = step_ret(c, d, dates[i + 1])
-            r_sum += (r if r is not None else 1.0) - 1
-            if dead or r is None:
+            r, how = step_ret(c, d, dates[i + 1])
+            r_sum += r - 1
+            if how == "dead":
                 gone.append(c)
         nav *= 1 + r_sum / N_PICK
         for c in gone:
@@ -200,6 +224,9 @@ def yearly(curve, dates):
 
 
 def main() -> None:
+    global DELIST_KEEP, OUT
+    if "--haircut" in sys.argv:     # 폐지 회수율 민감도(마지막 종가의 절반만 회수)
+        DELIST_KEEP, OUT = 0.5, config.DATA_DIR / "timing_manage_haircut.json"
     if "--sl" in sys.argv:          # 손절 문턱 흔들기(합격 뒤 확인용, 고르는 데 안 쓴다)
         global COMBOS
         COMBOS = [(t, "keep", f"SL{k}") for t in ("Y4", "Y8", "M") for k in (10, 15, 20, 25, 30)]
@@ -263,6 +290,7 @@ def main() -> None:
     print(f"\n■ 합격 {[n for _, n in sorted(passed)]} → 채택 {final}")
     if COMBOS:
         return
+    print("  처리 건수:", STATS, flush=True)
     json.dump({"결과": res, "지수": {"all": b_all, "mdd": mdd(bc)}, "채택": final},
               open(OUT, "w"), ensure_ascii=False, indent=1)
     print(f"→ {OUT}")
