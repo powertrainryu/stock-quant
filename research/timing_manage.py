@@ -178,7 +178,7 @@ def _fill(c, d, side):
     return k, True
 
 
-def simulate(snaps, dates, timing, mgmt, extra, off):
+def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
     """칸마다 금액을 따로 굴린다(주식 수량 기준과 같다, 12-16). 새로 살 땐 min(현금, 평가액/N).
     EXEC 가 B~D 면 판단은 15일 종가, 체결은 다음 거래일 시가(_fill)."""
     reb = {"M": set(range(12)), "Q": {0, 3, 6, 9}, "Y4": {3}, "Y8": {7}}[timing]
@@ -208,6 +208,8 @@ def simulate(snaps, dates, timing, mgmt, extra, off):
             if not ok:
                 STATS["sell_blocked"] = STATS.get("sell_blocked", 0) + 1
                 continue
+            if log is not None:
+                log.append((d, c, "SELL", k, c in hold and extra and extra.startswith("SL") and px[c]["close"] <= hold[c]["p0"] * (1 - int(extra[2:]) / 100)))
             cash += hold.pop(c)["v"] * k * (1 - cost)
             sold.add(c)
             trades += 1
@@ -227,12 +229,15 @@ def simulate(snaps, dates, timing, mgmt, extra, off):
                     # 체결가가 종가의 k 배면 같은 돈으로 1/k 만큼 산 셈 → 판단일 종가 기준 평가액 = budget/k
                     hold[c] = {"p0": px[c]["close"] * k, "v": budget / (1 + cost) / k}
                     trades += 1
+        nav0 = cash + sum(h["v"] for h in hold.values())
         for c in list(hold):
             r, how = step_ret(c, d, dates[i + 1])
             if how == "dead" and _comes_back(c, dates, i):
                 STATS["back"] = STATS.get("back", 0) + 1
                 how = "halt"
                 r = r / DELIST_KEEP if DELIST_KEEP else r
+            if log is not None:              # 기여 분석용(analyze_contrib.py): 판단일·종목·칸 값·수익·계좌
+                log.append((d, c, hold[c]["v"], r, nav0))
             hold[c]["v"] *= r
             if how == "dead":
                 cash += hold.pop(c)["v"]
