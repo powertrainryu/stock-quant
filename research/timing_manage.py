@@ -144,11 +144,45 @@ def _comes_back(c, dates, i):
     return any(c in R.day(dd) for dd in dates[i + 2:i + 26])
 
 
+EXEC = "A"           # 체결 모델(12-16 형 리뷰): A 15일 종가 · B 다음 거래일 시가 · C B+슬리피지 · D C+정지·상하한가 지연
+SLIP = 0.3           # C·D 슬리피지(%, 한쪽)
+LIMIT = 29.0         # 상·하한가로 볼 등락률(%) — 30% 제한폭, 호가 단위 여유
+
+
+def _next_day(d):
+    import bisect
+    i = bisect.bisect_right(R.DAYS, d)
+    return R.DAYS[i] if i < len(R.DAYS) else None
+
+
+def _fill(c, d, side):
+    """체결 값(d 종가 대비 배수)·체결 여부. side: 'sell' | 'buy'."""
+    if EXEC == "A":
+        return 1.0, True
+    import krx_open as K
+    nd = _next_day(d)
+    o = K.ohlc_rows(nd).get(c) if nd else None
+    close_d = R.day(d)[c]["close"] if c in R.day(d) else None
+    if not o or not o["open"] or not close_d:
+        if EXEC == "D":
+            return None, False                    # 정지·자료 없음 → 이번엔 못 판다/안 산다
+        return 1.0, True                          # B·C 는 자료 없으면 종가로(드묾, STATS 로 센다)
+    k = o["open"] / close_d
+    if EXEC in ("C", "D"):
+        k *= (1 - SLIP / 100) if side == "sell" else (1 + SLIP / 100)
+    if EXEC == "D" and o["high"] == o["low"]:     # 하루 종일 한 값 = 잠긴 날
+        if side == "sell" and o["chg"] <= -LIMIT:
+            return None, False                    # 하한가 잠김 → 매도 못 함, 다음 점검으로 이월
+        if side == "buy" and o["chg"] >= LIMIT:
+            return None, False                    # 상한가 잠김 → 못 삼
+    return k, True
+
+
 def simulate(snaps, dates, timing, mgmt, extra, off):
-    """12-16 형 리뷰: 칸마다 금액을 따로 굴린다(주식 수량 기준과 같다). 예전엔 매달 1/N 수익을 더해
-    공짜로 같은 비중을 다시 맞추는 셈이었다. 새로 살 땐 paper.py 처럼 min(현금, 평가액/N) 만큼."""
+    """칸마다 금액을 따로 굴린다(주식 수량 기준과 같다, 12-16). 새로 살 땐 min(현금, 평가액/N).
+    EXEC 가 B~D 면 판단은 15일 종가, 체결은 다음 거래일 시가(_fill)."""
     reb = {"M": set(range(12)), "Q": {0, 3, 6, 9}, "Y4": {3}, "Y8": {7}}[timing]
-    hold = {}            # 종목 → {"p0": 산 값, "v": 지금 평가액, "halt": 정지 중}
+    hold = {}            # 종목 → {"p0": 산 값(손절 기준), "v": 평가액(그달 판단일 종가 기준)}
     cash, curve, trades = 1.0, [1.0], 0
     cost = COST / 100
     for i, d in enumerate(dates[:-1]):
@@ -165,10 +199,17 @@ def simulate(snaps, dates, timing, mgmt, extra, off):
         if extra == "PE25":
             sells |= {c for c in hold if (sn.per.get(c) or 0) > 25}
         if is_reb and mgmt == "swap":
-            sells -= set(hold) & set(sn.pick(off))        # 그대로 남는 건 안 사고판다
-        sells = {c for c in sells if c in px}              # 정지 중이면 팔 수 없다
+            sells -= set(hold) & set(sn.pick(off))
+        sells = {c for c in sells if c in px}
+        adj = {}                                   # 이번 달 첫 구간 보정(체결가 / 판단일 종가)
+        sold = set()
         for c in sells:
-            cash += hold.pop(c)["v"] * (1 - cost)
+            k, ok = _fill(c, d, "sell")
+            if not ok:
+                STATS["sell_blocked"] = STATS.get("sell_blocked", 0) + 1
+                continue
+            cash += hold.pop(c)["v"] * k * (1 - cost)
+            sold.add(c)
             trades += 1
         if is_reb or extra:
             for c in sn.pick(off) + sn.passers:
@@ -178,19 +219,23 @@ def simulate(snaps, dates, timing, mgmt, extra, off):
                     budget = min(cash, nav / N_PICK)
                     if budget <= nav * 0.001:
                         break
+                    k, ok = _fill(c, d, "buy")
+                    if not ok:
+                        STATS["buy_blocked"] = STATS.get("buy_blocked", 0) + 1
+                        continue
                     cash -= budget
-                    hold[c] = {"p0": px[c]["close"], "v": budget / (1 + cost)}
+                    # 체결가가 종가의 k 배면 같은 돈으로 1/k 만큼 산 셈 → 판단일 종가 기준 평가액 = budget/k
+                    hold[c] = {"p0": px[c]["close"] * k, "v": budget / (1 + cost) / k}
                     trades += 1
-        # 한 달 굴리기 — 칸마다 따로
         for c in list(hold):
             r, how = step_ret(c, d, dates[i + 1])
             if how == "dead" and _comes_back(c, dates, i):
                 STATS["back"] = STATS.get("back", 0) + 1
-                how = "halt"                                # 마지막 값으로 두고 계속 보유
+                how = "halt"
                 r = r / DELIST_KEEP if DELIST_KEEP else r
             hold[c]["v"] *= r
             if how == "dead":
-                cash += hold.pop(c)["v"]                    # 회수금은 현금으로(이자 0)
+                cash += hold.pop(c)["v"]
         curve.append(cash + sum(h["v"] for h in hold.values()))
     return curve, trades
 
@@ -235,6 +280,11 @@ def yearly(curve, dates):
 
 def main() -> None:
     global DELIST_KEEP, OUT
+    global EXEC
+    for a in sys.argv:
+        if a.startswith("--exec="):
+            EXEC = a.split("=")[1]
+            OUT = config.DATA_DIR / f"timing_manage_exec{EXEC}.json"
     if "--haircut" in sys.argv:     # 폐지 회수율 민감도(마지막 종가의 절반만 회수)
         DELIST_KEEP, OUT = 0.5, config.DATA_DIR / "timing_manage_haircut.json"
     if "--sl" in sys.argv:          # 손절 문턱 흔들기(합격 뒤 확인용, 고르는 데 안 쓴다)

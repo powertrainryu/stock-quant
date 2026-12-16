@@ -155,3 +155,32 @@ if __name__ == "__main__":
     k, rows = nearest(d)
     mk = {m: sum(1 for v in rows.values() if v["mk"] == m) for m in SVC}
     print(f"{k}: 코스피 {mk['KOSPI']} · 코스닥 {mk['KOSDAQ']} 종목")
+
+OHLC = CACHE.parent / "krx_ohlc"
+
+
+def ohlc_rows(day: str) -> dict:
+    """그날 {종목코드: {open, high, low, close, chg(등락률%)}} — 체결 모델(다음 날 시가·하한가)용(12-16).
+    day_rows 와 같은 서비스·같은 호출 한도. 휴장일·아직 안 나온 날은 {}."""
+    key = "ohlc" + day
+    if key in _mem:
+        return _mem[key]
+    p = OHLC / f"{day}.json"
+    if p.exists():
+        _mem[key] = json.loads(p.read_text())
+        return _mem[key]
+    out = {}
+    for mk, svc in SVC.items():
+        for r in _call(svc, day):
+            try:
+                out[r["ISU_CD"]] = {"open": float(r["TDD_OPNPRC"] or 0), "high": float(r["TDD_HGPRC"] or 0),
+                                    "low": float(r["TDD_LWPRC"] or 0), "close": float(r["TDD_CLSPRC"] or 0),
+                                    "chg": float(r["FLUC_RT"] or 0)}
+            except (KeyError, ValueError):
+                continue
+    old = datetime.strptime(day, "%Y%m%d") < datetime.now() - timedelta(days=10)
+    if out or old:
+        OHLC.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(out, ensure_ascii=False))
+    _mem[key] = out
+    return out
