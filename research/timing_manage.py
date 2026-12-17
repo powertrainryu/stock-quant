@@ -97,6 +97,22 @@ class Snap:
             self.per[c] = per
             self.ok[c] = (c in self.univ and per is not None and per < 15 and bool(s1 and s0 and s0 > 0)
                           and (s1 / s0 - 1) * 100 >= 10)
+        if PIT:                                  # 12-17: 실전의 '빼는 조건' 을 그때 기준으로(pit_filters.py)
+            import pit_filters as PF
+            d6, d1 = R.on_or_before(PF._minus(d, 182)), R.on_or_before(PF._minus(d, 30))
+            a6, a1 = (R.day(d6) if d6 else {}), (R.day(d1) if d1 else {})
+            for c in [c for c, o in self.ok.items() if o]:
+                STATS["pit_후보"] = STATS.get("pit_후보", 0) + 1
+                md = PF.margin_drop(c, d)
+                if md is None:
+                    STATS["pit_이익률모름(자료前)"] = STATS.get("pit_이익률모름(자료前)", 0) + 1
+                elif c not in PF._qrows():
+                    STATS["pit_이익률모름(종목없음)"] = STATS.get("pit_이익률모름(종목없음)", 0) + 1
+                why = ("경고공시" if PF.warned(c, d) else "이익률급락" if md else
+                       "부실" if PF.distress_pts(c, d, a[c], a6.get(c), a1.get(c)) >= 4 else None)
+                if why:
+                    self.ok[c] = False
+                    STATS["pit_" + why] = STATS.get("pit_" + why, 0) + 1
         self.passers = sorted((c for c, o in self.ok.items() if o), key=lambda c: -a[c]["cap"])
 
     def pick(self, off):
@@ -144,6 +160,7 @@ def _comes_back(c, dates, i):
     return any(c in R.day(dd) for dd in dates[i + 2:i + 26])
 
 
+PIT = False          # --pit: 실전의 경고공시·이익률급락·부실 제외를 판단일 기준으로 적용(12-17)
 EXEC = "A"           # 체결 모델(12-16 형 리뷰): A 15일 종가 · B 다음 거래일 시가 · C B+슬리피지 · D C+정지·상하한가 지연
 SLIP = 0.3           # C·D 슬리피지(%, 한쪽)
 LIMIT = 29.0         # 상·하한가로 볼 등락률(%) — 30% 제한폭, 호가 단위 여유
@@ -290,6 +307,10 @@ def main() -> None:
         if a.startswith("--exec="):
             EXEC = a.split("=")[1]
             OUT = config.DATA_DIR / f"timing_manage_exec{EXEC}.json"
+    global PIT
+    if "--pit" in sys.argv:
+        PIT = True
+        OUT = OUT.with_name(OUT.stem + "_pit.json")
     if "--haircut" in sys.argv:     # 폐지 회수율 민감도(마지막 종가의 절반만 회수)
         DELIST_KEEP, OUT = 0.5, config.DATA_DIR / "timing_manage_haircut.json"
     if "--sl" in sys.argv:          # 손절 문턱 흔들기(합격 뒤 확인용, 고르는 데 안 쓴다)
