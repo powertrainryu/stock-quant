@@ -235,10 +235,11 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
             trades += 1
         if is_reb or extra:
             for c in sn.pick(off) + sn.passers:
-                if len(hold) >= N_PICK:
+                if len(hold) >= (N_PICK if N_PICK < 900 else len(sn.passers)):
                     break
                 if c not in hold and c in px and not (NOREBUY and c in sells):
-                    budget = min(cash, nav / N_PICK)
+                    slots = N_PICK if N_PICK < 900 else max(1, len(sn.passers))   # 900+ = 후보 전체 같은 비중(12-17)
+                    budget = min(cash, nav / slots)
                     if budget <= nav * 0.001:
                         break
                     k, ok = _fill(c, d, "buy")
