@@ -37,13 +37,46 @@ STOP = 0.20
 REBAL_MONTH = 8
 CHECK_DAY = 15
 STALE_DAYS = 10
+# ── 모의 계좌 B(12-17, 형 리뷰: 기존 A 와 나란히 최소 12개월) ─────────────────────────
+# 30종목 같은 비중 · 경고 공시·이익률 급락 제외(부실 점수는 안 씀) · 같은 시작금·비용·손절·8월 교체.
+# 시작 400만으로 30칸이면 칸당 13만이라 1주 단위로는 비싼 종목을 못 산다 → B 는 소수점 주식 허용(모의라서).
+# 고르는 법: 규칙 통과 종목을 시총순으로 세워 같은 간격 30(research/baseline.py '30 고르게' 와 같음).
+B = "--b" in sys.argv
+PREFIX = "paper_b" if B else "paper"
+if B:
+    SLOTS = 30
+STATE = config.DATA_DIR / f"{PREFIX}.json"
+
+
+def load_a():
+    p = config.DATA_DIR / "paper.json"
+    return json.loads(p.read_text()) if p.exists() else None
 
 
 def load():
     return json.loads(STATE.read_text()) if STATE.exists() else None
 
 
+def _b_excluded(r):
+    """B 가 빼는 것: 경고 공시('MM/DD 종류')·이익률 급락. 부실·상장요건만인 '제외' 는 B 에선 후보로 둔다."""
+    why = r.get("사유", "")
+    return bool(why) and any(k in why for k in ("유상증자", "전환사채", "전환청구권행사", "최대주주변경", "영업이익률"))
+
+
+def queue_b():
+    rows = config.read_csv(REC) if REC.exists() else []
+    ok = sorted((r for r in rows if r.get("구분") in ("추천", "미리보기", "후보", "제외") and not _b_excluded(r)),
+                key=lambda r: -float(r.get("시총억") or 0))
+    if len(ok) > SLOTS:                               # 같은 간격 30 을 먼저, 나머지는 시총순으로 뒤에
+        step = len(ok) / SLOTS
+        first = [ok[int(step * i + step * 0.5)] for i in range(SLOTS)]
+        ok = first + [r for r in ok if r not in first]
+    return ok, {r["종목코드"] for r in rows}
+
+
 def queue():
+    if B:
+        return queue_b()
     """채울 순서 — 추천 → 미리보기 → 후보(시총순). 제외는 안 산다."""
     rows = config.read_csv(REC) if REC.exists() else []
     rank = {"추천": 0, "미리보기": 1, "후보": 2}
@@ -67,8 +100,8 @@ def buy_fill(st, day, prices, today_q, note, skip=()):
         if c in held or p <= 0:
             continue
         budget = min(st["cash"], value(st, {k: v["close"] for k, v in prices.items()}) / SLOTS)
-        qty = int(budget / (p * (1 + COST)))         # 1주 단위 — 칸 값으로 1주도 못 사면 다음 종목
-        if qty < 1:
+        qty = budget / (p * (1 + COST)) if B else int(budget / (p * (1 + COST)))   # B 는 소수점 주식
+        if qty <= 0 or (not B and qty < 1):
             continue
         st["cash"] -= qty * p * (1 + COST)
         st["holdings"].append({"code": c, "name": r["종목명"], "buy_day": day, "buy_px": p, "qty": qty,
@@ -76,7 +109,7 @@ def buy_fill(st, day, prices, today_q, note, skip=()):
         held.add(c)
         st["trades"].append({"day": day, "kind": "산다", "code": c, "name": r["종목명"], "px": p,
                              "why": note, "ret": ""})
-        out.append(f"+ {r['종목명']} {p:,.0f}원 × {qty}주")
+        out.append(f"+ {r['종목명']} {p:,.0f}원 × {qty:.2f}주" if B else f"+ {r['종목명']} {p:,.0f}원 × {qty}주")
     return out
 
 
@@ -103,13 +136,16 @@ def run(dry=False):
     st = load()
     msgs, title = [], ""
     if not st:
-        first = [r for r in q if r["구분"] == "추천"][:SLOTS]
-        top = max((prices.get(r["종목코드"]) or {}).get("close", 0) for r in first)
-        cash0 = math.ceil(top * MIN_TOP_SHARES * (1 + COST) * SLOTS / 1e6) * 1e6
+        first = q[:SLOTS] if B else [r for r in q if r["구분"] == "추천"][:SLOTS]
+        if B:
+            cash0 = (load_a() or {}).get("start_cash", 4e6)   # A 와 같은 시작금
+        else:
+            top = max((prices.get(r["종목코드"]) or {}).get("close", 0) for r in first)
+            cash0 = math.ceil(top * MIN_TOP_SHARES * (1 + COST) * SLOTS / 1e6) * 1e6
         st = {"start": day, "start_cash": cash0, "cash": cash0, "holdings": [], "trades": [], "checked": [day[:6]],
               "nav": []}
         msgs = buy_fill(st, day, prices, first + q, "시작")
-        title = f"모의 계좌 시작 — {len(st['holdings'])}종목"
+        title = f"모의 계좌{' B' if B else ''} 시작 — {len(st['holdings'])}종목"
     else:
         # 값 매기기 · 오래 값이 없는 종목은 마지막 종가로 정리
         for h in list(st["holdings"]):
@@ -128,7 +164,7 @@ def run(dry=False):
             sold = {t["code"] for t in st["trades"] if t["day"] == day and t["kind"] == "판다"}
             msgs += buy_fill(st, day, prices, q, "빈 칸 채움" if not rebal else "8월 교체", skip=sold)
             st["checked"].append(day[:6])
-            title = f"모의 계좌 {int(day[4:6])}월 점검" + ("(8월 교체)" if rebal else "")
+            title = f"모의 계좌{' B' if B else ''} {int(day[4:6])}월 점검" + ("(8월 교체)" if rebal else "")
             if not msgs:
                 msgs = ["바꿀 것 없음"]
     v = value(st, {h["code"]: h["last"] for h in st["holdings"]})
@@ -160,11 +196,11 @@ def export(st, day):
         hold.append({"종목명": h["name"], "종목코드": h["code"], "산날": h["buy_day"], "산값": round(h["buy_px"]), "수량": h["qty"],
                      "지금값": round(h["last"]), "수익률": f"{ret:.1f}", "손절선": round(h["buy_px"] * (1 - STOP)),
                      "손절까지": f"{(h['buy_px'] * (1 - STOP) / h['last'] - 1) * 100:.1f}"})
-    config.write_csv(config.DATA_DIR / "paper_holdings.csv", hold, allow_empty=True)
-    config.write_csv(config.DATA_DIR / "paper_trades.csv", list(reversed(st["trades"])), allow_empty=True)
-    config.write_csv(config.DATA_DIR / "paper_nav.csv", st["nav"], allow_empty=True)
+    config.write_csv(config.DATA_DIR / f"{PREFIX}_holdings.csv", hold, allow_empty=True)
+    config.write_csv(config.DATA_DIR / f"{PREFIX}_trades.csv", list(reversed(st["trades"])), allow_empty=True)
+    config.write_csv(config.DATA_DIR / f"{PREFIX}_nav.csv", st["nav"], allow_empty=True)
     y = int(day[:4]) + (1 if int(day[4:6]) > REBAL_MONTH or f"{day[:4]}08" in st["checked"] else 0)
-    config.write_csv(config.DATA_DIR / "paper_meta.csv", [{
+    config.write_csv(config.DATA_DIR / f"{PREFIX}_meta.csv", [{
         "시작": st["start"], "시작금액": round(st["start_cash"]), "평가일": day, "평가액": round(st["nav"][-1]["value"]), "현금": round(st["cash"]),
         "다음점검": next_check(st, day), "다음교체": f"{y}-08-{CHECK_DAY}"}])
 
