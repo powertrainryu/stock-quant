@@ -108,10 +108,12 @@ class Snap:
                     STATS["pit_이익률모름(자료前)"] = STATS.get("pit_이익률모름(자료前)", 0) + 1
                 elif c not in PF._qrows():
                     STATS["pit_이익률모름(종목없음)"] = STATS.get("pit_이익률모름(종목없음)", 0) + 1
-                why = ("경고공시" if PF.warned(c, d) else "이익률급락" if md else
-                       "부실" if PF.distress_pts(c, d, a[c], a6.get(c), a1.get(c)) >= 4 else None)
+                why = ("경고공시" if "경고공시" in PIT_ON and PF.warned(c, d) else
+                       "이익률급락" if "이익률급락" in PIT_ON and md else
+                       "부실" if "부실" in PIT_ON and PF.distress_pts(c, d, a[c], a6.get(c), a1.get(c)) >= 4 else None)
                 if why:
                     self.ok[c] = False
+                    self.dropped = getattr(self, "dropped", []) + [(c, why)]
                     STATS["pit_" + why] = STATS.get("pit_" + why, 0) + 1
         self.passers = sorted((c for c, o in self.ok.items() if o), key=lambda c: -a[c]["cap"])
 
@@ -160,6 +162,7 @@ def _comes_back(c, dates, i):
     return any(c in R.day(dd) for dd in dates[i + 2:i + 26])
 
 
+PIT_ON = {"경고공시", "이익률급락", "부실"}   # 필터 하나씩 켜고 끄기(ablation)
 PIT = False          # --pit: 실전의 경고공시·이익률급락·부실 제외를 판단일 기준으로 적용(12-17)
 EXEC = "A"           # 체결 모델(12-16 형 리뷰): A 15일 종가 · B 다음 거래일 시가 · C B+슬리피지 · D C+정지·상하한가 지연
 SLIP = 0.3           # C·D 슬리피지(%, 한쪽)
