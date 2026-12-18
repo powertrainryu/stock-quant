@@ -165,6 +165,7 @@ def _comes_back(c, dates, i):
 PIT_ON = {"경고공시", "이익률급락", "부실"}   # 필터 하나씩 켜고 끄기(ablation)
 PIT = False          # --pit: 실전의 경고공시·이익률급락·부실 제외를 판단일 기준으로 적용(12-17)
 TREND = None          # 12-18 아이디어 #1: None | "V1"(하락 추세면 전부 현금) | "V2"(절반)
+TREND_N = 10          # 이동평균 달 수
 TREND_IDX = None      # 판단일별 시장 지수 값(전체 상장 같은 비중) — research/trend_test.py 가 넣는다
 EXEC = "A"           # 체결 모델(12-16 형 리뷰): A 15일 종가 · B 다음 거래일 시가 · C B+슬리피지 · D C+정지·상하한가 지연
 SLIP = 0.3           # C·D 슬리피지(%, 한쪽)
@@ -212,9 +213,12 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
         px = R.day(d)
         nav = cash + sum(h["v"] for h in hold.values())
         is_reb = (int(d[4:6]) - 1) in reb or not hold and i == 0
-        down = False
-        if TREND and TREND_IDX and i >= 10:               # 그날까지의 지수 10개월 평균과 비교(앞 자료만)
-            down = TREND_IDX[i] < sum(TREND_IDX[i - 10:i]) / 10
+        down, v0_swap = False, False
+        if TREND and TREND_IDX and i >= TREND_N:               # 그날까지의 지수 10개월 평균과 비교(앞 자료만)
+            down = TREND_IDX[i] < sum(TREND_IDX[i - TREND_N:i]) / TREND_N   # 그달 값 vs 직전 N개월 평균
+            if TREND == "V0":                                # 대조: 현금화 없음. V1 이 다시 들어갈 달(하락→상승)에 목록으로 통째 교체만
+                prev = i - 1 >= TREND_N and TREND_IDX[i - 1] < sum(TREND_IDX[i - 1 - TREND_N:i - 1]) / TREND_N
+                v0_swap, down = (prev and not down), False
             if not down and not hold:
                 is_reb = True                              # 추세가 돌아오면 다시 채운다
         sells = set()
@@ -228,8 +232,16 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
         if is_reb and mgmt == "swap":
             sells -= set(hold) & set(sn.pick(off))
         if down and hold:
-            cut = list(hold) if TREND == "V1" else [c for c in sn.pick(off)[N_PICK // 2:] if c in hold]
+            if TREND == "V1":
+                cut = list(hold)
+            elif TREND == "V2":                              # 12-18 교차검증: 들고 있는 것 중 시총 작은 절반
+                byc = sorted(hold, key=lambda c: -(px.get(c, {}).get("cap", 0)))
+                cut = byc[len(byc) // 2:] if len(hold) > N_PICK // 2 else []
+            else:
+                cut = []
             sells |= set(cut)
+        if v0_swap:
+            sells |= set(hold) - set(sn.pick(off))
         sells = {c for c in sells if c in px}
         adj = {}                                   # 이번 달 첫 구간 보정(체결가 / 판단일 종가)
         sold = set()
@@ -243,7 +255,7 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
             cash += hold.pop(c)["v"] * k * (1 - cost)
             sold.add(c)
             trades += 1
-        if (is_reb or extra) and not down:
+        if (is_reb or extra or v0_swap) and not down:
             for c in sn.pick(off) + sn.passers:
                 if len(hold) >= (N_PICK if N_PICK < 900 else len(sn.passers)):
                     break
