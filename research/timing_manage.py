@@ -164,6 +164,8 @@ def _comes_back(c, dates, i):
 
 PIT_ON = {"경고공시", "이익률급락", "부실"}   # 필터 하나씩 켜고 끄기(ablation)
 PIT = False          # --pit: 실전의 경고공시·이익률급락·부실 제외를 판단일 기준으로 적용(12-17)
+TREND = None          # 12-18 아이디어 #1: None | "V1"(하락 추세면 전부 현금) | "V2"(절반)
+TREND_IDX = None      # 판단일별 시장 지수 값(전체 상장 같은 비중) — research/trend_test.py 가 넣는다
 EXEC = "A"           # 체결 모델(12-16 형 리뷰): A 15일 종가 · B 다음 거래일 시가 · C B+슬리피지 · D C+정지·상하한가 지연
 SLIP = 0.3           # C·D 슬리피지(%, 한쪽)
 LIMIT = 29.0         # 상·하한가로 볼 등락률(%) — 30% 제한폭, 호가 단위 여유
@@ -210,6 +212,11 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
         px = R.day(d)
         nav = cash + sum(h["v"] for h in hold.values())
         is_reb = (int(d[4:6]) - 1) in reb or not hold and i == 0
+        down = False
+        if TREND and TREND_IDX and i >= 10:               # 그날까지의 지수 10개월 평균과 비교(앞 자료만)
+            down = TREND_IDX[i] < sum(TREND_IDX[i - 10:i]) / 10
+            if not down and not hold:
+                is_reb = True                              # 추세가 돌아오면 다시 채운다
         sells = set()
         if is_reb:
             sells = set(hold) if mgmt == "swap" else {c for c in hold if not sn.ok.get(c)}
@@ -220,6 +227,9 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
             sells |= {c for c in hold if (sn.per.get(c) or 0) > 25}
         if is_reb and mgmt == "swap":
             sells -= set(hold) & set(sn.pick(off))
+        if down and hold:
+            cut = list(hold) if TREND == "V1" else [c for c in sn.pick(off)[N_PICK // 2:] if c in hold]
+            sells |= set(cut)
         sells = {c for c in sells if c in px}
         adj = {}                                   # 이번 달 첫 구간 보정(체결가 / 판단일 종가)
         sold = set()
@@ -233,7 +243,7 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
             cash += hold.pop(c)["v"] * k * (1 - cost)
             sold.add(c)
             trades += 1
-        if is_reb or extra:
+        if (is_reb or extra) and not down:
             for c in sn.pick(off) + sn.passers:
                 if len(hold) >= (N_PICK if N_PICK < 900 else len(sn.passers)):
                     break
