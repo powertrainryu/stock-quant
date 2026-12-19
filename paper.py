@@ -63,9 +63,13 @@ def _b_excluded(r):
     return bool(why) and any(k in why for k in ("유상증자", "전환사채", "전환청구권행사", "최대주주변경", "영업이익률"))
 
 
+B_MIN_VAL = 10.0        # B2(12-20): 60일 평균 거래대금 10억 이상(억 원) — research/liq_test.py 튼튼함 통과·사용자 실전 경험
+
+
 def queue_b():
     rows = config.read_csv(REC) if REC.exists() else []
-    ok = sorted((r for r in rows if r.get("구분") in ("추천", "미리보기", "후보", "제외") and not _b_excluded(r)),
+    ok = sorted((r for r in rows if r.get("구분") in ("추천", "미리보기", "후보", "제외") and not _b_excluded(r)
+                 and float(r.get("거래대금억") or 0) >= B_MIN_VAL),
                 key=lambda r: -float(r.get("시총억") or 0))
     if len(ok) > SLOTS:                               # 같은 간격 30 을 먼저, 나머지는 시총순으로 뒤에
         step = len(ok) / SLOTS
@@ -159,8 +163,11 @@ def run(dry=False):
             for h in list(st["holdings"]):
                 if h["last"] <= h["buy_px"] * (1 - STOP):
                     msgs.append(sell(st, h, day, h["last"], f"손절 -{STOP * 100:.0f}%"))
+                elif B and st.get("sweep_once") and h["code"] not in {r["종목코드"] for r in q}:
+                    msgs.append(sell(st, h, day, h["last"], f"{st['versions'][-1]['v']} 규칙 밖(거래대금 등)"))
                 elif rebal and h["code"] not in passing:
                     msgs.append(sell(st, h, day, h["last"], "8월 교체 — 규칙 탈락"))
+            st.pop("sweep_once", None)            # 버전 바뀐 뒤 첫 점검 한 번만 정리
             sold = {t["code"] for t in st["trades"] if t["day"] == day and t["kind"] == "판다"}
             msgs += buy_fill(st, day, prices, q, "빈 칸 채움" if not rebal else "8월 교체", skip=sold)
             st["checked"].append(day[:6])
@@ -200,7 +207,8 @@ def export(st, day):
     config.write_csv(config.DATA_DIR / f"{PREFIX}_trades.csv", list(reversed(st["trades"])), allow_empty=True)
     config.write_csv(config.DATA_DIR / f"{PREFIX}_nav.csv", st["nav"], allow_empty=True)
     y = int(day[:4]) + (1 if int(day[4:6]) > REBAL_MONTH or f"{day[:4]}08" in st["checked"] else 0)
-    config.write_csv(config.DATA_DIR / f"{PREFIX}_meta.csv", [{
+    ver = (st.get("versions") or [{}])[-1]
+    config.write_csv(config.DATA_DIR / f"{PREFIX}_meta.csv", [{"버전": ver.get("v", ""), "버전시작": ver.get("from", ""),
         "시작": st["start"], "시작금액": round(st["start_cash"]), "평가일": day, "평가액": round(st["nav"][-1]["value"]), "현금": round(st["cash"]),
         "다음점검": next_check(st, day), "다음교체": f"{y}-08-{CHECK_DAY}"}])
 
