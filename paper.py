@@ -42,8 +42,13 @@ STALE_DAYS = 10
 # ⟶ 12-21 3번째 판(사용자: '소수점은 현실성 없다'·'8개가 실제로 살 수 있는 수'):
 #    모의1 규칙 그대로(큰 2 + 고르게 6 · 부실·상장요건 제외 포함) + 60일 평균 거래대금 10억 이상 · 1주 단위 · 시작 400만.
 #    1~2번째 판(30종목·소수점) 기록은 paper_b_v12.json 으로 보관.
-B = "--b" in sys.argv
-PREFIX = "paper_b" if B else "paper"
+# ⟶ 12-21 4번째 판(#12 합격·Codex 리뷰·형 리뷰 동의): 걸러진 후보(3번째 판 조건)를 '영업이익 증가율 큰 순' 으로 세워 위에서 8개.
+#    흑자 전환 등 처리(미리 고정): 전년 영업이익 > 0 인 회사만 증가율로 줄 세우고, 전년 ≤ 0(흑자 전환·적자 지속)·값 없음은 그 뒤에 시총순.
+#    --bs = 그림자(부채비율 낮은 순 8개): 앱 탭 없이 기록만, 2027-01-15 부터 4번째 판과 같은 날 시작.
+B = "--b" in sys.argv or "--bs" in sys.argv
+SHADOW = "--bs" in sys.argv
+PREFIX = "paper_bs" if SHADOW else ("paper_b" if B else "paper")
+SHADOW_START = "20270115"
 STATE = config.DATA_DIR / f"{PREFIX}.json"
 
 
@@ -72,12 +77,13 @@ def queue_b():
     ok = sorted((r for r in rows if r.get("구분") in ("추천", "미리보기", "후보") and not r.get("사유")
                  and float(r.get("거래대금억") or 0) >= B_MIN_VAL),
                 key=lambda r: -float(r.get("시총억") or 0))
-    rest = ok[B_BIG:]
-    k = SLOTS - B_BIG
-    if len(rest) >= k:
-        step = len(rest) / k
-        first = ok[:B_BIG] + [rest[int(step * i + step / 2)] for i in range(k)]
-        ok = first + [r for r in ok if r not in first]
+    f = lambda r, k: float(r.get(k) or 0) if (r.get(k) or "").replace("-", "").replace(".", "").isdigit() else None
+    if SHADOW:                                        # 그림자: 부채비율 낮은 순(값 없음은 뒤)
+        ok = sorted(ok, key=lambda r: (f(r, "부채비율") is None, f(r, "부채비율") or 0))
+    else:                                             # 4번째 판: 영업이익 증가율 큰 순
+        grow = [r for r in ok if (f(r, "전년영업이익억") or 0) > 0 and f(r, "영업이익억") is not None]
+        grow.sort(key=lambda r: -(f(r, "영업이익억") / f(r, "전년영업이익억") - 1))
+        ok = grow + [r for r in ok if r not in grow]  # 전년 ≤ 0·값 없음은 뒤(시총순 그대로)
     return ok, {r["종목코드"] for r in rows}
 
 
@@ -142,6 +148,9 @@ def run(dry=False):
         return
     st = load()
     msgs, title = [], ""
+    if SHADOW and not st and day < SHADOW_START:
+        print(f"  그림자(부채비율 순)는 {SHADOW_START} 부터 — 건너뜀")
+        return
     if not st:
         first = q[:SLOTS] if B else [r for r in q if r["구분"] == "추천"][:SLOTS]
         if B:
@@ -166,7 +175,7 @@ def run(dry=False):
             for h in list(st["holdings"]):
                 if h["last"] <= h["buy_px"] * (1 - STOP):
                     msgs.append(sell(st, h, day, h["last"], f"손절 -{STOP * 100:.0f}%"))
-                elif B and st.get("sweep_once") and h["code"] not in {r["종목코드"] for r in q}:
+                elif B and st.get("sweep_once") and h["code"] not in {r["종목코드"] for r in q[:SLOTS]}:
                     msgs.append(sell(st, h, day, h["last"], f"{st['versions'][-1]['v']} 규칙 밖(거래대금 등)"))
                 elif rebal and h["code"] not in passing:
                     msgs.append(sell(st, h, day, h["last"], "8월 교체 — 규칙 탈락"))
@@ -188,7 +197,7 @@ def run(dry=False):
         return
     STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
     export(st, day)
-    if title:
+    if title and not SHADOW:
         notify(title, "\n".join(msgs) + f"\n계좌 {total:+.1f}% (시작 {st['start'][:4]}-{st['start'][4:6]}-{st['start'][6:]})")
 
 
