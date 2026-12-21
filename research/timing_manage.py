@@ -166,6 +166,7 @@ PIT_ON = {"경고공시", "이익률급락", "부실"}   # 필터 하나씩 켜�
 PIT = False          # --pit: 실전의 경고공시·이익률급락·부실 제외를 판단일 기준으로 적용(12-17)
 TREND = None          # 12-18 아이디어 #1: None | "V1"(하락 추세면 전부 현금) | "V2"(절반)
 TREND_N = 10          # 이동평균 달 수
+TREND_SIG = None      # #8·#9: 판단일별 True=쉬기(현금) 신호 목록
 TREND_IDX = None      # 판단일별 시장 지수 값(전체 상장 같은 비중) — research/trend_test.py 가 넣는다
 EXEC = "A"           # 체결 모델(12-16 형 리뷰): A 15일 종가 · B 다음 거래일 시가 · C B+슬리피지 · D C+정지·상하한가 지연
 SLIP = 0.3           # C·D 슬리피지(%, 한쪽)
@@ -216,6 +217,8 @@ def simulate(snaps, dates, timing, mgmt, extra, off, log=None):
         down, v0_swap = False, False
         if TREND and TREND_IDX and i >= TREND_N:               # 그날까지의 지수 10개월 평균과 비교(앞 자료만)
             down = TREND_IDX[i] < sum(TREND_IDX[i - TREND_N:i]) / TREND_N   # 그달 값 vs 직전 N개월 평균
+            if TREND_SIG is not None:                       # 12-21 #8·#9: 미리 계산한 신호(그날까지 자료만)
+                down = bool(TREND_SIG[i])
             if TREND == "V0":                                # 대조: 현금화 없음. V1 이 다시 들어갈 달(하락→상승)에 목록으로 통째 교체만
                 prev = i - 1 >= TREND_N and TREND_IDX[i - 1] < sum(TREND_IDX[i - 1 - TREND_N:i - 1]) / TREND_N
                 v0_swap, down = (prev and not down), False
