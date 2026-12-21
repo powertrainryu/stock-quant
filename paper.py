@@ -39,12 +39,11 @@ CHECK_DAY = 15
 STALE_DAYS = 10
 # ── 모의 계좌 B(12-17, 형 리뷰: 기존 A 와 나란히 최소 12개월) ─────────────────────────
 # 30종목 같은 비중 · 경고 공시·이익률 급락 제외(부실 점수는 안 씀) · 같은 시작금·비용·손절·8월 교체.
-# 시작 400만으로 30칸이면 칸당 13만이라 1주 단위로는 비싼 종목을 못 산다 → B 는 소수점 주식 허용(모의라서).
-# 고르는 법: 규칙 통과 종목을 시총순으로 세워 같은 간격 30(research/baseline.py '30 고르게' 와 같음).
+# ⟶ 12-21 3번째 판(사용자: '소수점은 현실성 없다'·'8개가 실제로 살 수 있는 수'):
+#    모의1 규칙 그대로(큰 2 + 고르게 6 · 부실·상장요건 제외 포함) + 60일 평균 거래대금 10억 이상 · 1주 단위 · 시작 400만.
+#    1~2번째 판(30종목·소수점) 기록은 paper_b_v12.json 으로 보관.
 B = "--b" in sys.argv
 PREFIX = "paper_b" if B else "paper"
-if B:
-    SLOTS = 30
 STATE = config.DATA_DIR / f"{PREFIX}.json"
 
 
@@ -63,17 +62,21 @@ def _b_excluded(r):
     return bool(why) and any(k in why for k in ("유상증자", "전환사채", "전환청구권행사", "최대주주변경", "영업이익률"))
 
 
-B_MIN_VAL = 10.0        # B2(12-20): 60일 평균 거래대금 10억 이상(억 원) — research/liq_test.py 튼튼함 통과·사용자 실전 경험
+B_MIN_VAL = 10.0        # 2번째 판(12-20)부터: 60일 평균 거래대금 10억 이상(억 원) — research/liq_test.py 튼튼함 통과·사용자 실전 경험
+B_BIG = 2               # 3번째 판: 모의1 과 같은 '시총 큰 2 + 고르게 6'
 
 
 def queue_b():
+    """모의1 과 같은 후보(제외 없는 것) 중 거래대금 10억 이상 → 큰 2 + 나머지 같은 간격 6(recommend.py 와 같은 뽑기), 그다음 시총순."""
     rows = config.read_csv(REC) if REC.exists() else []
-    ok = sorted((r for r in rows if r.get("구분") in ("추천", "미리보기", "후보", "제외") and not _b_excluded(r)
+    ok = sorted((r for r in rows if r.get("구분") in ("추천", "미리보기", "후보") and not r.get("사유")
                  and float(r.get("거래대금억") or 0) >= B_MIN_VAL),
                 key=lambda r: -float(r.get("시총억") or 0))
-    if len(ok) > SLOTS:                               # 같은 간격 30 을 먼저, 나머지는 시총순으로 뒤에
-        step = len(ok) / SLOTS
-        first = [ok[int(step * i + step * 0.5)] for i in range(SLOTS)]
+    rest = ok[B_BIG:]
+    k = SLOTS - B_BIG
+    if len(rest) >= k:
+        step = len(rest) / k
+        first = ok[:B_BIG] + [rest[int(step * i + step / 2)] for i in range(k)]
         ok = first + [r for r in ok if r not in first]
     return ok, {r["종목코드"] for r in rows}
 
@@ -104,8 +107,8 @@ def buy_fill(st, day, prices, today_q, note, skip=()):
         if c in held or p <= 0:
             continue
         budget = min(st["cash"], value(st, {k: v["close"] for k, v in prices.items()}) / SLOTS)
-        qty = budget / (p * (1 + COST)) if B else int(budget / (p * (1 + COST)))   # B 는 소수점 주식
-        if qty <= 0 or (not B and qty < 1):
+        qty = int(budget / (p * (1 + COST)))         # 1주 단위 — 칸 값으로 1주도 못 사면 다음 종목
+        if qty < 1:
             continue
         st["cash"] -= qty * p * (1 + COST)
         st["holdings"].append({"code": c, "name": r["종목명"], "buy_day": day, "buy_px": p, "qty": qty,
@@ -113,7 +116,7 @@ def buy_fill(st, day, prices, today_q, note, skip=()):
         held.add(c)
         st["trades"].append({"day": day, "kind": "산다", "code": c, "name": r["종목명"], "px": p,
                              "why": note, "ret": ""})
-        out.append(f"+ {r['종목명']} {p:,.0f}원 × {qty:.2f}주" if B else f"+ {r['종목명']} {p:,.0f}원 × {qty}주")
+        out.append(f"+ {r['종목명']} {p:,.0f}원 × {qty}주")
     return out
 
 
@@ -142,7 +145,7 @@ def run(dry=False):
     if not st:
         first = q[:SLOTS] if B else [r for r in q if r["구분"] == "추천"][:SLOTS]
         if B:
-            cash0 = (load_a() or {}).get("start_cash", 4e6)   # A 와 같은 시작금
+            cash0 = (load_a() or {}).get("start_cash", 4e6)   # 모의1 과 같은 시작금(400만)
         else:
             top = max((prices.get(r["종목코드"]) or {}).get("close", 0) for r in first)
             cash0 = math.ceil(top * MIN_TOP_SHARES * (1 + COST) * SLOTS / 1e6) * 1e6
@@ -208,7 +211,8 @@ def export(st, day):
     config.write_csv(config.DATA_DIR / f"{PREFIX}_nav.csv", st["nav"], allow_empty=True)
     y = int(day[:4]) + (1 if int(day[4:6]) > REBAL_MONTH or f"{day[:4]}08" in st["checked"] else 0)
     ver = (st.get("versions") or [{}])[-1]
-    config.write_csv(config.DATA_DIR / f"{PREFIX}_meta.csv", [{"버전": ver.get("v", ""), "버전시작": ver.get("from", ""),
+    vbase = next((n["value"] for n in reversed(st["nav"]) if n["day"] <= ver.get("from", "")), st["start_cash"])
+    config.write_csv(config.DATA_DIR / f"{PREFIX}_meta.csv", [{"버전": ver.get("v", ""), "버전시작": ver.get("from", ""), "버전시작평가액": round(vbase),
         "시작": st["start"], "시작금액": round(st["start_cash"]), "평가일": day, "평가액": round(st["nav"][-1]["value"]), "현금": round(st["cash"]),
         "다음점검": next_check(st, day), "다음교체": f"{y}-08-{CHECK_DAY}"}])
 
