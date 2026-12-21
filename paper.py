@@ -67,7 +67,7 @@ def _b_excluded(r):
     return bool(why) and any(k in why for k in ("유상증자", "전환사채", "전환청구권행사", "최대주주변경", "영업이익률"))
 
 
-B_MIN_VAL = 10.0        # 2번째 판(12-20)부터: 60일 평균 거래대금 10억 이상(억 원) — research/liq_test.py 튼튼함 통과·사용자 실전 경험
+B_MIN_VAL = 20.0        # 2번째 판 10억(research/liq_test.py) → 4번째 판 20억(#13: 8개로 추릴 때 20억+, +13.5%·MDD -45.7 · 사용자 '거래 없는 회사 사면 고생')
 B_BIG = 2               # 3번째 판: 모의1 과 같은 '시총 큰 2 + 고르게 6'
 
 
